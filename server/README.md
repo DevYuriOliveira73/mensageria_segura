@@ -1,283 +1,426 @@
-# Protocolo de Comunicação
+# Mensageria
 
-## 1. Handshake e estabelecimento de chaves
+Servidor de mensageria escrito em Rust. Esta versão usa uma conexão TCP protegida por TLS e autenticação OAuth 2.0 com OpenID Connect.
 
-O processo de handshake é responsável por estabelecer um segredo compartilhado entre cliente e servidor, derivar as chaves de comunicação e inicializar a sessão criptográfica.
+O formato das mensagens é compatível com o protocolo da versão anterior. Como o TLS já garante confidencialidade, integridade e autenticação do transporte, esta especificação não define criptografia adicional entre cliente e servidor.
 
-### 1.1. Estabelecimento da conexão
+> Estado atual: a implementação aceita e encaminha mensagens no formato JSON da versão anterior. A confirmação de conexão e a notificação `new_user` estão implementadas; outros controles descritos adiante ainda são futuros.
 
-1. O cliente estabelece uma conexão TCP com o servidor.
-2. O cliente envia sua chave pública X25519 em um pacote JSON, seguindo o formato:
+## Índice
 
-```json
-{
-    "client_id": "...",
-    "pkey": "..."
-}
-```
-
-3. O servidor responde com:
-
-```json
-{
-    "pk_S": "...",
-    "server_crt": "...",
-    "signature": "...",
-    "salt_srv": "..."
-}
-```
-
-Caso o pacote recebido seja inválido, a conexão será encerrada.
-
-### 1.2. Codificação dos dados
-
-Todos os campos que representam dados binários devem ser codificados em Base64 antes de serem inseridos no JSON:
-
-- Chaves públicas;
-- Assinatura RSA;
-- Salt;
-- Certificado.
-
-### 1.3. Derivação das chaves
-
-4. Cliente e servidor utilizam suas respectivas chaves privadas e as chaves públicas recebidas para chegar ao mesmo segredo compartilhado.
-5. O segredo compartilhado é utilizado para derivar uma chave AES-128.
-6. São derivadas duas chaves independentes, uma para cada direção da comunicação:
-   - Cliente → Servidor;
-   - Servidor → Cliente.
-
-Após o estabelecimento das chaves, ambos passam a utilizá-las para criptografar e descriptografar as mensagens trocadas.
-
-### 1.4. Distribuição das chaves públicas dos clientes
-
-A chave pública X25519 de cada cliente será armazenada internamente pelo servidor.
-
-O servidor ficará responsável por encaminhar essas chaves públicas para todos os clientes conectados, bem como para aqueles que se conectarem posteriormente.
-
-Consequentemente, o cliente deverá implementar operações paralelas de leitura e escrita no socket, permitindo receber e enviar mensagens simultaneamente, sem bloquear uma operação enquanto a outra estiver em andamento.
+1. [Arquitetura atual](#1-arquitetura-atual)
+2. [Pré-requisitos e configuração](#2-pré-requisitos-e-configuração)
+3. [Conexão segura e autenticação](#3-conexão-segura-e-autenticação)
+4. [Requisitos para envio de mensagens](#4-requisitos-para-envio-de-mensagens)
+5. [Encaminhamento pelo servidor](#5-encaminhamento-pelo-servidor)
+6. [Mensagens de controle futuras](#6-mensagens-de-controle-futuras)
+7. [Estado de implementação](#7-estado-de-implementação)
 
 ---
 
-## 2. Troca de mensagens
+## 1. Arquitetura atual
 
-Após a conclusão do handshake, toda comunicação entre cliente e servidor deverá utilizar pacotes binários, seguindo uma estrutura fixa.
+A aplicação possui dois serviços em execução:
 
-### 2.1. Estrutura do pacote enviado pelo cliente
+| Serviço | Porta | Responsabilidade |
+|---|---:|---|
+| Servidor de mensageria | `9000/TCP` | Conexão TLS e encaminhamento das mensagens |
+| Servidor OAuth | `8000/TCP` | Recebimento do callback do Google |
 
-O cliente envia os seguintes bytes ao servidor:
+O fluxo principal é composto por:
+
+1. Conexão TCP;
+2. Negociação TLS;
+3. Autenticação OAuth 2.0 com OpenID Connect;
+4. Associação da identidade autenticada à conexão;
+5. Envio e encaminhamento de mensagens.
+
+A arquitetura do código está organizada em:
 
 ```text
-tcp_frame_len (4B)
-+ nonce          (12B)
-+ seq_no          (8B)
-+ ciphertext      (+...)
-+ tag             (16B)
+src/
+├── auth/
+│   └── oauth/       # Google OIDC, PKCE, state, nonce e transações
+├── core/
+│   ├── core.rs      # Inicialização TLS e aceitação de conexões
+│   ├── session.rs   # Registro das sessões autenticadas
+│   ├── global_reader.rs
+│   └── dispatcher.rs
+└── webserver/
+    ├── webserver.rs # Servidor HTTP do callback
+    └── routes.rs
 ```
 
-<text>**Prefixo de tamanho fixo: 24 bytes.** Considerando também a tag de 16 bytes, o overhead fixo total é de 40 bytes, sem contar o ciphertext.</text>
+---
 
-Os campos são organizados da seguinte maneira:
+## 2. Pré-requisitos e configuração
+
+### 2.1. Requisitos
+
+- Rust e Cargo;
+- Certificado X.509 válido;
+- Chave privada correspondente ao certificado;
+- Projeto OAuth no Google;
+- `CLIENT_ID` e `CLIENT_SECRET` definidos no ambiente;
+- Callback configurado como `http://localhost:8000/callback`.
+
+### 2.2. Variáveis de ambiente
+
+Crie um arquivo `.env` na raiz do projeto:
+
+```dotenv
+CLIENT_ID=seu_client_id
+CLIENT_SECRET=seu_client_secret
+```
+
+O arquivo `.env` e os arquivos `*.key` são ignorados pelo Git.
+
+### 2.3. Certificado e chave
+
+Na configuração atual, o servidor procura os seguintes arquivos na raiz do projeto:
+
+```text
+mensageriat3.cer
+mensageriat3_skey.key
+```
+
+O primeiro deve conter o certificado ou a cadeia completa de certificados; o segundo deve conter a chave privada.
+
+O procedimento usado para gerar um certificado com ACME.sh, incluindo Let's Encrypt e DuckDNS, está descrito em [GENKEYCERT.md](GENKEYCERT.md).
+
+### 2.4. Execução
+
+```sh
+cargo run
+```
+
+O servidor começa a aceitar conexões TLS na porta `9000` e recebe o callback OAuth na porta `8000`.
+
+---
+
+## 3. Conexão segura e autenticação
+
+### 3.1. TLS obrigatório
+
+Toda conexão com o servidor de mensageria deve usar TLS. Conexões TCP sem TLS não fazem parte da interface suportada.
+
+O servidor usa o TLS configurado em `tokio-rustls` e expõe o serviço na porta `9000`.
+
+Exemplo de teste:
+
+```sh
+openssl s_client -connect localhost:9000 -quiet
+```
+
+O certificado deve corresponder ao hostname utilizado pelo cliente. Em ambiente local, a cadeia e a confiança do certificado devem ser configuradas conforme o cenário de desenvolvimento.
+
+### 3.2. OAuth 2.0 com OpenID Connect
+
+Após estabelecer a conexão TLS, o cliente recebe do servidor uma URL de autorização do Google.
+
+O processo utiliza:
+
+- Authorization Code Flow;
+- OpenID Connect;
+- scopes `openid`, `email` e `profile`;
+- PKCE com `S256`;
+- `state` para correlacionar a transação;
+- `nonce` para validar o ID token;
+- tempo máximo de dez minutos para a transação.
+
+O callback recebe `code` e `state` em:
+
+```text
+http://localhost:8000/callback
+```
+
+Apenas uma sessão que concluiu a autenticação deve ser registrada no servidor e receber permissão para enviar mensagens.
+
+### 3.3. Identidade da sessão
+
+Após a autenticação, o servidor associa à conexão:
+
+- identificador da conexão;
+- subject do Google;
+- email, quando disponível;
+- status de verificação do email;
+- nome, quando disponível.
+
+O `sender_id` usado nas mensagens deve representar o identificador da sessão autenticada e não um valor escolhido pelo cliente.
+
+---
+
+## 4. Requisitos para envio de mensagens
+
+### 4.1. Transportes e codificação
+
+Os dados trafegam dentro da sessão TLS.
+
+Cada mensagem enviada pelo cliente deve:
+
+- ser um objeto JSON válido;
+- ser codificado em UTF-8;
+- preservar os nomes dos campos definidos abaixo;
+- ser precedido por um prefixo de tamanho;
+- usar o encaminhamento pelo `recipient_id`.
+
+Os campos binários da especificação legada continuam sendo representados como strings, preferencialmente em Base64:
+
+- `nonce`;
+- `ciphertext`.
+
+No formato legado, esses campos podem representar dados binários; na implementação atual baseada em TLS, o servidor não os interpreta.
+
+### 4.2. Enquadramento TCP
+
+O servidor utiliza a seguinte estrutura de enquadramento:
+
+```text
+tcp_frame_len (4 bytes, big-endian)
++ payload JSON (tcp_frame_len bytes)
+```
 
 | Campo | Tamanho | Descrição |
 |---|---:|---|
-| `tcp_frame_len` | 4 bytes | Tamanho do pacote que se segue. |
-| `nonce` | 12 bytes | Nonce utilizado pelo AES-GCM. |
-| `seq_no` | 8 bytes | Contador sequencial da mensagem. |
-| `ciphertext` | Variável | Conteúdo criptografado. |
-| `tag` | 16 bytes | Tag do AES-GCM, utilizada para verificar a integridade e autenticidade. |
+| `tcp_frame_len` | 4 bytes | Quantidade de bytes do payload JSON que se segue |
+| `payload` | Variável | Objeto JSON completo codificado em UTF-8 |
 
-### 2.2. Geração do nonce
-
-O nonce será construído a partir da concatenação de dois campos:
+Exemplo conceitual:
 
 ```text
-nonce = IV_base (4B) || seq_no (8B)
+00 00 00 83
+{"sender_id":"...","recipient_id":"..."}
 ```
 
-- `IV_base`: gerado uma única vez por sessão.
-- `seq_no`: contador sequencial da comunicação.
+O cliente deve enviar o tamanho exato do JSON em bytes. O servidor não deve considerar bytes além do tamanho declarado como parte da mensagem atual.
 
-Essa estrutura garante a geração de nonces distintos para cada mensagem, desde que o contador não seja reutilizado com a mesma chave.
+### 4.3. Estrutura da mensagem
 
-### 2.3. Autenticação dos dados (AAD)
-
-O AAD utilizado pelo AES-GCM será composto por:
-
-```text
-AAD = sender_id (16B) || seq_no (8B)
-```
-
-O servidor deverá associar o `sender_id` ao socket correspondente à sessão e validar essa associação antes de aceitar a mensagem.
-
-### 2.4. Validação do contador sequencial
-
-O servidor armazenará o próximo `seq_no` esperado para cada sessão.
-
-Ao receber uma mensagem, deverá verificar se o contador recebido corresponde ao valor esperado.
-
-Após cada envio ou recebimento bem-sucedido, cliente e servidor deverão incrementar seus respectivos contadores:
-
-- `seq_send`: contador de envio.
-- `seq_recv`: contador de recebimento.
-
-### 2.5. Processamento pelo servidor
-
-Após receber o pacote, o servidor utilizará os dados recebidos para descriptografar o ciphertext.
-
-O plaintext obtido deverá conter os seguintes campos:
+O envelope compatível com a versão anterior é:
 
 ```json
 {
-    "sender_id": "...",
-    "recipient_id": "...",
-    "seq_no": "...",
-    "nonce": "...",
-    "ciphertext": "..."
+  "sender_id": "id_da_sessao_autenticada",
+  "recipient_id": "id_da_sessao_destinataria",
+  "seq_no": 0,
+  "nonce": "",
+  "ciphertext": "conteudo da mensagem"
 }
 ```
 
-O servidor não deverá alterar os dados da mensagem original, apenas encaminhá-los ao destinatário correspondente.
+| Campo | Tipo | Obrigatório | Descrição |
+|---|---|---:|---|
+| `sender_id` | string | Sim | Identificador da sessão autenticada que originou a mensagem |
+| `recipient_id` | string | Sim | Identificador da sessão autenticada de destino |
+| `seq_no` | inteiro sem sinal | Sim | Número sequencial atribuído pelo remetente |
+| `nonce` | string | Sim | Campo legado; Base64 quando houver dado binário |
+| `ciphertext` | string | Sim | Conteúdo da mensagem compatível com o formato anterior |
+
+### 4.4. Regras do cliente
+
+Antes de enviar uma mensagem, o cliente deve:
+
+1. concluir a autenticação OAuth;
+2. obter o identificador da própria sessão;
+3. obter o identificador da sessão destinatária;
+4. produzir o JSON completo;
+5. codificar o JSON em UTF-8;
+6. usar o tamanho do JSON em bytes no prefixo de quatro bytes;
+7. enviar o prefixo e o JSON pela mesma conexão TLS;
+8. manter um `seq_no` compatível e crescente.
+
+O campo `sender_id` não deve ser usado para assumir uma identidade sem validação pelo servidor.
+
+### 4.5. Contador sequencial
+
+O campo `seq_no` é obrigatório no formato legado.
+
+A implementação futura pode validar ou rejeitar mensagens com:
+
+- contador negativo;
+- contador duplicado;
+- contador fora da ordem esperada;
+- `sender_id` incompatível com a sessão autenticada.
+
+Enquanto essa validação não estiver disponível, os clientes devem manter um contador monotonicamente crescente por sessão para preservar compatibilidade.
+
+### 4.6. Exemplo de fluxo
+
+```text
+Cliente -> Servidor:
+    estabelecer TCP
+    negociar TLS
+    receber URL de autenticação
+    concluir OAuth
+    aguardar associação da sessão
+    enviar pacote JSON enquadrado
+
+Servidor -> Destinatário:
+    validar o envelope
+    localizar recipient_id no registro de sessões
+    encaminhar o pacote JSON sem alterar os campos
+```
 
 ---
 
-## 3. Comunicação do servidor para os clientes
+## 5. Encaminhamento pelo servidor
 
-Ao encaminhar uma mensagem, o servidor deverá utilizar a camada de criptografia Cliente-Servidor, seguindo a mesma estrutura binária de pacotes:
+O servidor recebe o payload JSON no canal de leitura global e faz o encaminhamento pelo `recipient_id`.
 
-```text
-tcp_frame_len (4B)
-+ nonce          (12B)
-+ seq_no          (8B)
-+ ciphertext      (+...)
-+ tag             (16B)
+Requisitos do encaminhamento:
+
+- o `recipient_id` deve existir no registro de sessões;
+- o servidor não altera os campos da mensagem;
+- o servidor envia ao `writer` da sessão correspondente;
+- o pacote enviado ao destinatário deve continuar usando o mesmo formato JSON e prefixo de tamanho;
+- mensagens direcionadas a destinatários desconhecidos não são entregues.
+
+### 5.1. Exemplo de encaminhamento
+
+```json
+{
+  "sender_id": "usuario_a",
+  "recipient_id": "usuario_b",
+  "seq_no": 0,
+  "nonce": "",
+  "ciphertext": "Olá"
+}
 ```
 
-### 3.1. Autenticação do servidor (AAD)
-
-O AAD utilizado pelo servidor será composto por:
-
-```text
-AAD = b'server' || seq_no (8B)
-```
-
-Dessa forma, o cliente deverá armazenar o contador `seq_no` recebido do servidor para validar os próximos pacotes.
-
-A cada envio ou recebimento bem-sucedido, os respectivos contadores deverão ser incrementados.
+Esse conteúdo deve chegar ao usuário `usuario_b` dentro da sessão TLS dele. Os campos enviados pelo servidor devem permanecer compatíveis com o envelope recebido.
 
 ---
 
-## 4. Configuração do AES-GCM
+## 6. Mensagens de controle futuras
 
-A inicialização do AES-GCM deverá utilizar os seguintes parâmetros:
+As mensagens de controle ainda não fazem parte da implementação atual, mas o formato legado deverá ser mantido para não quebrar clientes.
 
-| Parâmetro | Valor |
+### 6.1. Envelope
+
+Uma mensagem de controle deve usar o mesmo envelope de uma mensagem comum:
+
+```json
+{
+  "sender_id": "servidor",
+  "recipient_id": "id_da_sessao_destinataria",
+  "seq_no": 0,
+  "nonce": "",
+  "ciphertext": "{\"info\":\"tipo_da_mensagem\",\"data\":[]}",
+  "control": true
+}
+```
+
+Valores previstos:
+
+| Valor | Significado |
 |---|---|
-| Chave | Chave correspondente à direção da comunicação. |
-| Modo | AES-GCM. |
-| Nonce | `IV_base (4B) || seq_no (8B)`. |
-| AAD | Dados de autenticação definidos para cada direção. |
+| `false` ou ausente | Mensagem comum |
+| `true` | Mensagem de controle do servidor |
 
-O AAD será diferente dependendo da origem da mensagem:
+### 6.2. Conteúdo
 
-**Cliente → Servidor**
-```text
-sender_id (16B) || seq_no (8B)
-```
-
-**Servidor → Cliente**
-```text
-b'server' || seq_no (8B)
-```
-
----
-
-## 5. Mensagens de controle
-
-O servidor será responsável por inserir um campo adicional nas mensagens encaminhadas, indicando se o conteúdo representa uma mensagem de controle.
-
-Campo adicionado:
+O conteúdo armazenado em `ciphertext` deverá representar o seguinte JSON quando uma mensagem de controle estiver ativada:
 
 ```json
 {
-    "control": true
+  "info": "tipo_de_mensagem",
+  "data": []
 }
 ```
 
-O campo poderá assumir dois valores:
+### 6.3. Tipos legados
 
-- `true`: indica uma mensagem de controle do servidor. Nesse caso, o conteúdo do campo `ciphertext` estará sem criptografia na camada de aplicação.
-- `false`: indica uma mensagem comum, cujo conteúdo deverá ser tratado normalmente.
+#### `connection_success`
 
-### 5.1. Estrutura das mensagens de controle
-
-Uma mensagem de controle, armazenada no campo `ciphertext`, deverá seguir a estrutura:
+Confirma ao cliente que a autenticação OAuth foi concluída. Esta mensagem é enviada somente à conexão que iniciou a autenticação. Após recebê-la, o cliente ainda deve enviar sua chave pública X25519 de 32 bytes para que a sessão seja registrada.
 
 ```json
 {
-    "info": "tipo_de_mensagem",
-    "data": []
+  "info": "connection_success",
+  "data": [
+    "client_id"
+  ]
 }
 ```
 
-O campo `info` identifica o tipo de mensagem de controle, enquanto `data` contém os dados associados à operação.
+`client_id` é o identificador da conexão autenticada.
 
-### 5.2. Tipos de mensagens de controle
+#### `new_user`
 
-#### 5.2.1. `new_user`
-
-Notifica os clientes sobre a entrada de um novo usuário.
+Notifica os clientes sobre um novo usuário.
 
 ```json
 {
-    "info": "new_user",
-    "data": [
-        "client_id",
-        "pk_C"
-    ]
+  "info": "new_user",
+  "data": [
+    "client_id",
+    "pk_C"
+  ]
 }
 ```
 
-| Campo | Descrição |
+| Elemento | Descrição |
 |---|---|
-| `client_id` | Identificador do novo cliente. |
-| `pk_C` | Chave pública X25519 do novo cliente. |
+| `client_id` | Identificador da nova sessão |
+| `pk_C` | Chave pública legada X25519, quando aplicável |
 
-- Quantidade de elementos em `data`: **2**.
-
-#### 5.2.2. `user_exit`
+#### `user_exit`
 
 Notifica os clientes sobre a saída de um usuário.
 
 ```json
 {
-    "info": "user_exit",
-    "data": [
-        "client_id"
-    ]
+  "info": "user_exit",
+  "data": [
+    "client_id"
+  ]
 }
 ```
 
-| Campo | Descrição |
+| Elemento | Descrição |
 |---|---|
-| `client_id` | Identificador do cliente que saiu. |
+| `client_id` | Identificador da sessão encerrada |
 
-- Quantidade de elementos em `data`: **1**.
+#### `server_alert`
 
-#### 5.2.3. `server_alert`
-
-Notifica um cliente sobre algum erro no encaminhamento da mensagem.
+Notifica o cliente sobre um erro no encaminhamento.
 
 ```json
 {
-    "info": "server_alert",
-    "data": [
-        "alerta do servidor"
-    ]
+  "info": "server_alert",
+  "data": [
+    "mensagem de alerta do servidor"
+  ]
 }
 ```
 
-| Campo | Descrição |
-|---|---|
-| `alerta do servidor` | Mensagem de alerta do servidor |
+`connection_success` e `new_user` estão implementados. `user_exit` e `server_alert` permanecem requisitos futuros.
 
-- Quantidade de elementos em `data`: **1**.
+---
+
+## 7. Estado de implementação
+
+Implementado nesta revisão:
+
+- servidor TLS na porta `9000`;
+- OAuth 2.0 com Google OIDC;
+- Authorization Code Flow;
+- PKCE;
+- state e nonce;
+- registro básico de sessões autenticadas;
+- controles `connection_success` e `new_user`;
+- leitura de payloads com prefixo de quatro bytes;
+- parseamento e encaminhamento de JSON pelo `recipient_id`.
+
+Ainda não implementado ou incompleto:
+
+- validação do `sender_id` contra o usuário autenticado;
+- validação do `seq_no`;
+- descoberta completa de usuários;
+- mensagens `user_exit` e `server_alert`;
+- detecção e encerramento robusto de desconexões;
+- leitura confiável de frames TCP independentes de limites de leitura;
+- validação explícita dos campos do envelope;
+- geração e distribuição de identificadores públicos aos clientes recém-conectados.
+
+Ao continuar a implementação, os novos recursos devem preservar a estrutura de mensagem descrita acima e não introduzir outra criptografia de aplicação além do TLS.

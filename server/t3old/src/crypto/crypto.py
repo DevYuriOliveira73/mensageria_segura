@@ -21,7 +21,7 @@ def sign(sk_S: bytes, pk_S: bytes, pk_C: bytes, client_id: str, salt_srv: bytes)
     signature = pss.new(sk_S).sign(digest)
     return signature
 
-from src.crypto.rwriter import StreamRW
+from server.t3old.src.crypto.rwriter import StreamRW
 
 class Crypto:
     def __init__(self, conn: socket, rsa_skey_path: str, rsa_cert_path: str):

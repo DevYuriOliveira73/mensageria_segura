@@ -6,7 +6,7 @@ logging.basicConfig(
 )
 
 
-from src.core import Server
+from server.t3old.src.core import Server
 
 server: Server = Server('0.0.0.0', 9000, rsa_skey_path='src/keys/server.key', rsa_cert_path='src/keys/certificado.crt')
 

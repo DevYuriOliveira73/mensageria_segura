@@ -6,10 +6,10 @@ import base64
 from threading import Lock
 from typing import Any
 
-from src import logging as logger
-from src.crypto.crypto import Crypto
-from src.utils import get_nonce
-from src.stream import StreamWriter, StreamReader
+from server.t3old.src import logging as logger
+from server.t3old.src.crypto.crypto import Crypto
+from server.t3old.src.utils import get_nonce
+from server.t3old.src.stream import StreamWriter, StreamReader
 
 
 class Server:

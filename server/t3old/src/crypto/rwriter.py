@@ -2,7 +2,7 @@ import json
 import base64
 from socket import socket
 
-from src.crypto.crypto import sign
+from server.t3old.src.crypto.crypto import sign
 
 
 '''

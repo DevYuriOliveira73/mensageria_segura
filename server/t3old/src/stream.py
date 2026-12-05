@@ -5,7 +5,7 @@ from threading import Lock
 import struct
 import json
 
-from src.crypto.crypto import Cipher
+from server.t3old.src.crypto.crypto import Cipher
 import logging
 
 

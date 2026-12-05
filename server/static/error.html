@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Falha na Autenticação</title>
+    <style>
+        :root {
+            --bg-color: #f8fafc;
+            --card-bg: #ffffff;
+            --text-main: #0f172a;
+            --text-muted: #64748b;
+            --error: #ef4444;
+            --error-light: #fee2e2;
+            --error-hover: #dc2626;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: var(--bg-color);
+            color: var(--text-main);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            padding: 1rem;
+        }
+
+        .card {
+            background: var(--card-bg);
+            padding: 2.5rem 2rem;
+            border-radius: 16px;
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.05), 0 8px 10px -6px rgba(0, 0, 0, 0.01);
+            max-width: 400px;
+            width: 100%;
+            text-align: center;
+            opacity: 0;
+            transform: scale(0.95);
+            transition: opacity 0.4s ease-out, transform 0.4s ease-out;
+        }
+
+        .card.visible {
+            opacity: 1;
+            transform: scale(1);
+        }
+
+        /* Animação de tremor aplicada via JS */
+        @keyframes shake {
+            0%, 100% { transform: translateX(0); }
+            20%, 60% { transform: translateX(-6px); }
+            40%, 80% { transform: translateX(6px); }
+        }
+
+        .shake {
+            animation: shake 0.4s ease-in-out;
+        }
+
+        .icon-wrapper {
+            width: 72px;
+            height: 72px;
+            background-color: var(--error-light);
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            margin: 0 auto 1.5rem;
+        }
+
+        .cross {
+            width: 32px;
+            height: 32px;
+            stroke: var(--error);
+            stroke-width: 3;
+            stroke-linecap: round;
+            fill: none;
+        }
+
+        .cross-line {
+            stroke-dasharray: 24;
+            stroke-dashoffset: 24;
+            transition: stroke-dashoffset 0.4s ease-out 0.25s;
+        }
+
+        .card.visible .cross-line {
+            stroke-dashoffset: 0;
+        }
+
+        h1 {
+            font-size: 1.5rem;
+            font-weight: 600;
+            margin-bottom: 0.75rem;
+        }
+
+        p {
+            color: var(--text-muted);
+            font-size: 0.95rem;
+            line-height: 1.5;
+            margin-bottom: 1.5rem;
+        }
+
+        .badge {
+            display: inline-block;
+            background: #fef2f2;
+            color: #b91c1c;
+            border: 1px solid #fecaca;
+            font-family: monospace;
+            font-size: 0.8rem;
+            padding: 0.35rem 0.75rem;
+            border-radius: 6px;
+            margin-bottom: 1.75rem;
+        }
+
+        .btn {
+            display: inline-block;
+            width: 100%;
+            padding: 0.75rem 1.5rem;
+            background-color: var(--text-main);
+            color: #ffffff;
+            text-decoration: none;
+            font-size: 0.95rem;
+            font-weight: 500;
+            border-radius: 8px;
+            border: none;
+            transition: background-color 0.2s, transform 0.1s;
+        }
+
+        .btn:active {
+            transform: scale(0.98);
+        }
+    </style>
+</head>
+<body>
+
+    <div class="card" id="card">
+        <div class="icon-wrapper">
+            <svg class="cross" viewBox="0 0 24 24">
+                <line class="cross-line" x1="18" y1="6" x2="6" y2="18" />
+                <line class="cross-line" x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+        </div>
+        <h1>Falha na Autenticação</h1>
+        <p>Não foi possível validar sua sessão OAuth/OIDC. O token pode ter expirado ou o acesso foi negado pelo provedor.</p>
+        <div class="badge">ERR_OIDC_CALLBACK_FAILED</div>
+        
+        <p class="btn" id="retryBtn">Tente novamente no CLI</p>
+    </div>
+
+    <script>
+        document.addEventListener("DOMContentLoaded", () => {
+            const card = document.getElementById("card");
+            const retryBtn = document.getElementById("retryBtn");
+
+            // 1. Aparece suavemente
+            requestAnimationFrame(() => {
+                card.classList.add("visible");
+                
+                // 2. Aplica o tremor logo após aparecer para chamar atenção ao erro
+                setTimeout(() => {
+                    card.classList.add("shake");
+                }, 300);
+            });
+        });
+    </script>
+</body>
+</html>
