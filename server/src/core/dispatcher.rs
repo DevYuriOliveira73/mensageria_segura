@@ -59,39 +59,77 @@ impl Dispatcher {
         client_id: &str,
         public_key: &[u8],
     ) -> () {
-        let control_content: ControlContent = ControlContent {
+        let mut sessions = sessions.write().await;
+        if !sessions.clients.contains_key(client_id) {
+            Logger::error(format_args!(
+                "Cliente recem-conectado nao encontrado no registro: {client_id}"
+            ));
+            return;
+        }
+
+        let existing_users: Vec<(String, Vec<u8>)> = sessions
+            .clients
+            .iter()
+            .filter(|(recipient_id, _)| recipient_id.as_str() != client_id)
+            .map(|(recipient_id, session)| (recipient_id.clone(), session.public_key.clone()))
+            .collect();
+
+        for (existing_id, existing_public_key) in existing_users {
+            let frame = match Self::new_user_frame(client_id, &existing_id, &existing_public_key) {
+                Ok(frame) => frame,
+                Err(error) => {
+                    Logger::error(format_args!(
+                        "Erro ao montar notificacao de usuario existente: {error}"
+                    ));
+                    continue;
+                }
+            };
+            if let Some(session) = sessions.clients.get_mut(client_id) {
+                if let Err(error) = session.writer.write_all(&frame).await {
+                    Logger::error(format_args!(
+                        "Erro ao notificar novo cliente sobre usuario existente: {error}"
+                    ));
+                }
+            }
+
+            let frame = match Self::new_user_frame(&existing_id, client_id, public_key) {
+                Ok(frame) => frame,
+                Err(error) => {
+                    Logger::error(format_args!(
+                        "Erro ao montar notificacao de novo usuario: {error}"
+                    ));
+                    continue;
+                }
+            };
+            if let Some(session) = sessions.clients.get_mut(&existing_id) {
+                if let Err(error) = session.writer.write_all(&frame).await {
+                    Logger::error(format_args!(
+                        "Erro ao notificar usuario existente sobre novo cliente: {error}"
+                    ));
+                }
+            }
+        }
+    }
+
+    fn new_user_frame(
+        recipient_id: &str,
+        client_id: &str,
+        public_key: &[u8],
+    ) -> Result<Vec<u8>, AppError> {
+        let control_content = ControlContent {
             info: "new_user".to_string(),
             data: vec![client_id.to_string(), BASE64_STANDARD.encode(public_key)],
         };
-
-        let ciphertext: String = match serde_json::to_string(&control_content) {
-            Ok(ciphertext) => ciphertext,
-            Err(error) => {
-                Logger::error(format_args!("Erro ao serializar mensagem de controle: {error}"));
-                return;
-            }
+        let message = Data {
+            sender_id: "servidor".to_string(),
+            recipient_id: recipient_id.to_string(),
+            seq_no: 0,
+            nonce: String::new(),
+            ciphertext: serde_json::to_string(&control_content)?,
+            control: Some(true),
         };
 
-        let mut sessions = sessions.write().await;
-        for (recipient_id, session) in sessions.clients.iter_mut() {
-            let message: Data = Data {
-                sender_id: "servidor".to_string(),
-                recipient_id: recipient_id.clone(),
-                seq_no: 0,
-                nonce: String::new(),
-                ciphertext: ciphertext.clone(),
-                control: Some(true),
-            };
-
-            match message.to_frame() {
-                Ok(frame) => {
-                    if let Err(error) = session.writer.write_all(&frame).await {
-                        Logger::error(format_args!("Erro ao encaminhar mensagem de controle: {error}"));
-                    }
-                }
-                Err(error) => Logger::error(format_args!("Erro ao montar mensagem de controle: {error}"))
-            }
-        }
+        message.to_frame()
     }
 
     pub async fn run(&mut self) -> () {
