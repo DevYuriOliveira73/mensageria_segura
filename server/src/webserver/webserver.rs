@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::{Router, routing::get};
 use tokio::net::TcpListener;
 
-use crate::{auth::oauth::{manager::OAuthManager, structures::AuthenticatedUser}, webserver::routes::callback};
+use crate::{auth::oauth::{manager::OAuthManager, structures::OAuthEvent}, webserver::routes::callback};
 use crate::error::AppError;
 use crate::logger::Logger;
 
@@ -19,11 +19,11 @@ pub struct WebServer {
 #[derive(Clone)]
 pub struct WebState {
     pub oauth_manager: Arc<OAuthManager>,
-    pub oauth_sender: tokio::sync::mpsc::Sender<AuthenticatedUser>
+    pub oauth_sender: tokio::sync::mpsc::Sender<OAuthEvent>
 }
 
 impl WebServer {
-    pub fn new(oauth_manager: Arc<OAuthManager>, oauth_sender: tokio::sync::mpsc::Sender<AuthenticatedUser>) -> Self {
+    pub fn new(oauth_manager: Arc<OAuthManager>, oauth_sender: tokio::sync::mpsc::Sender<OAuthEvent>) -> Self {
         let state: WebState = WebState { oauth_manager, oauth_sender };
         Self { host: "0.0.0.0", port: 8000, state }
     }

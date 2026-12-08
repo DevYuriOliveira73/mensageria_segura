@@ -116,7 +116,7 @@ impl OAuthManager {
         )
     }
 
-    pub async fn begin_authentication(&self, connection_id: String) -> Result<String, AppError> {
+    pub async fn begin_authentication(&self, connection_id: String) -> Result<(String, String), AppError> {
         let transaction: OAuthTransaction = OAuthTransaction::generate(connection_id)?;
 
         let verifier: PkceCodeVerifier = PkceCodeVerifier::new(
@@ -127,11 +127,12 @@ impl OAuthManager {
 
         let state: String = transaction.state.clone();
         let nonce: String = transaction.nonce.clone();
+        let state_for_oauth = state.clone();
 
 
         let (auth_url, _, _) = self.client.authorize_url(
             CoreAuthenticationFlow::AuthorizationCode,
-            move || CsrfToken::new(state), 
+            move || CsrfToken::new(state_for_oauth),
             move || Nonce::new(nonce)
         )
         .add_scope(Scope::new("openid".to_string()))
@@ -143,7 +144,7 @@ impl OAuthManager {
 
         self.store.insert(transaction).await;
 
-        Ok(auth_url.to_string())
+        Ok((auth_url.to_string(), state))
 
         
     }
@@ -190,5 +191,9 @@ impl OAuthManager {
         };
 
         Ok(user)
+    }
+
+    pub async fn reject_authentication(&self, state: &str) {
+        self.store.consume(state).await;
     }
 }

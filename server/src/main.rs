@@ -1,6 +1,6 @@
 use crate::core::core::Server;
 
-use crate::auth::oauth::structures::AuthenticatedUser;
+use crate::auth::oauth::structures::OAuthEvent;
 use crate::auth::oauth::manager::OAuthManager;
 use crate::webserver::webserver::WebServer;
 use crate::error::AppError;
@@ -27,7 +27,7 @@ async fn main() -> Result<(), AppError>{
             return Err(error);
         }
     };
-    let (auth_sd, auth_rcv) = tokio::sync::mpsc::channel::<AuthenticatedUser>(100);
+    let (auth_sd, auth_rcv) = tokio::sync::mpsc::channel::<OAuthEvent>(100);
 
     let webserver: WebServer = WebServer::new(manager.clone(), auth_sd);
     let mut server: Server = Server::new(manager.clone(), auth_rcv);

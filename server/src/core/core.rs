@@ -14,7 +14,7 @@ use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 use crate::auth::oauth::manager::OAuthManager;
-use crate::auth::oauth::structures::AuthenticatedUser;
+use crate::auth::oauth::structures::{AuthenticatedUser, OAuthEvent};
 use crate::core::dispatcher::{Dispatcher};
 use crate::core::global_reader::{GlobalReader, ReaderEvent};
 use crate::core::session::{ClientRegistry};
@@ -43,12 +43,12 @@ pub struct Server {
     global_reader: GlobalReader,
     dispatcher: Option<Dispatcher>,
     oauth_manager: Arc<OAuthManager>,
-    oauth_receiver: Option<mpsc::Receiver<AuthenticatedUser>>,
-    pending_auth: Arc<Mutex<HashMap<String, oneshot::Sender<AuthenticatedUser>>>>,
+    oauth_receiver: Option<mpsc::Receiver<OAuthEvent>>,
+    pending_auth: Arc<Mutex<HashMap<String, oneshot::Sender<Result<AuthenticatedUser, ()>>>>>,
 }
 
 impl Server {
-    pub fn new(oauth_manager: Arc<OAuthManager>, oauth_receiver: tokio::sync::mpsc::Receiver<AuthenticatedUser>) -> Self {
+    pub fn new(oauth_manager: Arc<OAuthManager>, oauth_receiver: tokio::sync::mpsc::Receiver<OAuthEvent>) -> Self {
         let (sender, receiver) = tokio::sync::mpsc::channel::<ReaderEvent>(100);
 
         let sessions: Arc<RwLock<ClientRegistry>> = Arc::new(RwLock::new(ClientRegistry::new()));
@@ -163,20 +163,23 @@ impl Server {
     }
 
     async fn route_authenticated_users(
-        mut oauth_receiver: mpsc::Receiver<AuthenticatedUser>,
-        pending_auth: Arc<Mutex<HashMap<String, oneshot::Sender<AuthenticatedUser>>>>,
+        mut oauth_receiver: mpsc::Receiver<OAuthEvent>,
+        pending_auth: Arc<Mutex<HashMap<String, oneshot::Sender<Result<AuthenticatedUser, ()>>>>>,
     ) {
-        while let Some(user) = oauth_receiver.recv().await {
-            let connection_id: String = user.connection_id.clone();
-            let sender = pending_auth.lock().await.remove(&connection_id);
+        while let Some(event) = oauth_receiver.recv().await {
+            let (state, result) = match event {
+                OAuthEvent::Authenticated { state, user } => (state, Ok(user)),
+                OAuthEvent::Rejected { state } => (state, Err(())),
+            };
+            let sender = pending_auth.lock().await.remove(&state);
 
             match sender {
                 Some(sender) => {
-                    if sender.send(user).is_err() {
-                        Logger::warn(format_args!("Conexao {connection_id} fechou antes do callback OAuth"));
+                    if sender.send(result).is_err() {
+                        Logger::warn(format_args!("Conexao com estado OAuth {state} fechou antes do callback"));
                     }
                 }
-                None => Logger::warn(format_args!("Callback OAuth sem conexao pendente: {connection_id}")),
+                None => Logger::warn(format_args!("Callback OAuth sem conexao pendente para estado {state}")),
             }
         }
 
@@ -190,7 +193,7 @@ impl Server {
         sessions: Arc<RwLock<ClientRegistry>>,
         global_reader: GlobalReader,
         oauth_manager: Arc<OAuthManager>,
-        pending_auth: Arc<Mutex<HashMap<String, oneshot::Sender<AuthenticatedUser>>>>,
+        pending_auth: Arc<Mutex<HashMap<String, oneshot::Sender<Result<AuthenticatedUser, ()>>>>>,
     ) -> Result<(), AppError> {
         let tls_stream = match acceptor.accept(stream).await {
             Ok(tls_stream) => tls_stream,
@@ -209,28 +212,28 @@ impl Server {
         let connection_id: String = Self::generate_connection_id()?;
         Logger::info(format_args!("Conexao identificada como {connection_id}"));
 
-        let (auth_sender, auth_receiver) = oneshot::channel();
-        pending_auth.lock().await.insert(connection_id.clone(), auth_sender);
-
-        let url: String = match oauth_manager.begin_authentication(connection_id.clone()).await {
-            Ok(url) => url,
-            Err(error) => {
-                pending_auth.lock().await.remove(&connection_id);
-                return Err(error);
-            }
+        let (url, state): (String, String) = match oauth_manager.begin_authentication(connection_id.clone()).await {
+            Ok(authentication) => authentication,
+            Err(error) => return Err(error),
         };
+        let (auth_sender, auth_receiver) = oneshot::channel();
+        pending_auth.lock().await.insert(state.clone(), auth_sender);
 
         let url_line: String = format!("{url}\n");
         if let Err(error) = writer.write_all(url_line.as_bytes()).await {
-            pending_auth.lock().await.remove(&connection_id);
+            pending_auth.lock().await.remove(&state);
             return Err(AppError::Io(error));
         }
         Logger::info(format_args!("URL OAuth enviada para {addr}"));
 
         let user: AuthenticatedUser = match auth_receiver.await {
-            Ok(user) => user,
+            Ok(Ok(user)) => user,
+            Ok(Err(())) => {
+                Logger::info(format_args!("Login OAuth recusado para {addr}"));
+                return Ok(());
+            }
             Err(_) => {
-                pending_auth.lock().await.remove(&connection_id);
+                pending_auth.lock().await.remove(&state);
                 return Err(AppError::ChannelClosed);
             }
         };
@@ -261,4 +264,28 @@ impl Server {
         Ok(())
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn oauth_rejection_completes_pending_handshake() {
+        let (event_sender, event_receiver) = mpsc::channel(1);
+        let (pending_sender, pending_receiver) = oneshot::channel();
+        let pending_auth = Arc::new(Mutex::new(HashMap::from([(
+            "oauth-state".to_string(),
+            pending_sender,
+        )])));
+        let router = tokio::spawn(Server::route_authenticated_users(event_receiver, pending_auth));
+
+        assert!(event_sender.send(OAuthEvent::Rejected {
+            state: "oauth-state".to_string(),
+        }).await.is_ok());
+        assert!(matches!(pending_receiver.await, Ok(Err(()))));
+
+        router.abort();
+        assert!(router.await.is_err());
+    }
 }
