@@ -239,11 +239,11 @@ impl Server {
         Logger::info("Dados do usuario conectado:");
         Logger::info(format_args!("  ID da conexao: {}", user.connection_id));
         Logger::info(format_args!("  Google subject: {}", user.subject));
-        Logger::info(format_args!("  Email: {}", user.email.as_deref().unwrap_or("(nao informado)")));
+        Logger::info(format_args!("  Email: {}", user.email));
         Logger::info(format_args!("  Email verificado: {}", user.email_verified));
         Logger::info(format_args!("  Nome: {}", user.name.as_deref().unwrap_or("(nao informado)")));
 
-        Dispatcher::send_connection_success(&mut writer, &user.connection_id).await?;
+        Dispatcher::send_connection_success(&mut writer, &user).await?;
         Logger::info(format_args!("Mensagem connection_success enviada para {addr}"));
 
         let mut keybuf: [u8; 32] = [0u8; 32];

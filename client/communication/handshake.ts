@@ -10,6 +10,13 @@ const LIMITE_ID_CONEXAO = 128;
 export interface SessaoHandshake {
   clientId: string;
   keyPair: ParX25519;
+  auth: AuthCliente;
+}
+
+export interface AuthCliente {
+  id_token: string;
+  email: string;
+  google_sub: string;
 }
 
 export async function executarHandshake(
@@ -32,11 +39,11 @@ export async function executarHandshake(
   if (payload === null) {
     throw new ErroHandshake('Servidor encerrou antes da confirmação OAuth');
   }
-  const clientId = validarConfirmacaoOAuth(payload);
+  const { clientId, auth } = validarConfirmacaoOAuth(payload);
   const keyPair = gerarParX25519();
   await escreverTcp(socket, keyPair.publicKey);
 
-  return { clientId, keyPair };
+  return { clientId, keyPair, auth };
 }
 
 export function validarUrlOAuth(value: string): string {
@@ -62,7 +69,9 @@ export function validarUrlOAuth(value: string): string {
   return url.toString();
 }
 
-export function validarConfirmacaoOAuth(payload: Buffer): string {
+export function validarConfirmacaoOAuth(
+  payload: Buffer,
+): { clientId: string; auth: AuthCliente } {
   let envelope: unknown;
   try {
     envelope = JSON.parse(payload.toString('utf8')) as unknown;
@@ -97,6 +106,7 @@ export function validarConfirmacaoOAuth(payload: Buffer): string {
   ) {
     throw new ErroHandshake('Servidor não confirmou connection_success');
   }
+  const auth = validarAuth(control.auth);
 
   const clientId = control.data[0];
   if (
@@ -107,7 +117,30 @@ export function validarConfirmacaoOAuth(payload: Buffer): string {
     throw new ErroHandshake('ID da conexão OAuth inválido ou inconsistente');
   }
 
-  return clientId;
+  return {
+    clientId,
+    auth,
+  };
+}
+
+function validarAuth(value: unknown): AuthCliente {
+  if (
+    !isRecord(value) ||
+    typeof value.id_token !== 'string' ||
+    value.id_token.length === 0 ||
+    typeof value.email !== 'string' ||
+    value.email.length === 0 ||
+    typeof value.google_sub !== 'string' ||
+    value.google_sub.length === 0
+  ) {
+    throw new ErroHandshake('Dados de autenticação OAuth inválidos');
+  }
+
+  return {
+    id_token: value.id_token,
+    email: value.email,
+    google_sub: value.google_sub,
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

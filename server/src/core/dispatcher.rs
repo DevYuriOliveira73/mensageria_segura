@@ -6,8 +6,10 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 
 use crate::core::session::ClientRegistry;
 use crate::core::global_reader::ReaderEvent;
+use crate::core::sequence::aceitar_seq_no;
 use crate::error::AppError;
 use crate::logger::Logger;
+use crate::auth::oauth::structures::AuthenticatedUser;
 
 pub struct Dispatcher {
     receiver: Receiver<ReaderEvent>,
@@ -33,17 +35,22 @@ impl Dispatcher {
 
     pub async fn send_connection_success(
         writer: &mut (impl AsyncWrite + Unpin),
-        client_id: &str,
+        user: &AuthenticatedUser,
     ) -> Result<(), AppError> {
         let control_content: ControlContent = ControlContent {
             info: "connection_success".to_string(),
-            data: vec![client_id.to_string()],
+            data: vec![user.connection_id.clone()],
+            auth: Some(AuthData {
+                id_token: user.id_token.clone(),
+                email: user.email.clone(),
+                google_sub: user.subject.clone(),
+            }),
         };
         let ciphertext: String = serde_json::to_string(&control_content)?;
 
         let message: Data = Data {
             sender_id: "servidor".to_string(),
-            recipient_id: client_id.to_string(),
+            recipient_id: user.connection_id.clone(),
             seq_no: 0,
             nonce: String::new(),
             ciphertext,
@@ -120,6 +127,7 @@ impl Dispatcher {
         let control_content = ControlContent {
             info: "new_user".to_string(),
             data: vec![client_id.to_string(), BASE64_STANDARD.encode(public_key)],
+            auth: None,
         };
         let message = Data {
             sender_id: "servidor".to_string(),
@@ -136,9 +144,36 @@ impl Dispatcher {
     pub async fn run(&mut self) -> () {
         while let Some(event) = self.receiver.recv().await {
             match event {
-                ReaderEvent::Message(data) => match self.parse_data(&data).await {
+                ReaderEvent::Message { client_id, payload } => match self.parse_data(&payload).await {
                     Ok(json) => {
                         let mut sessions = self.sessions.write().await;
+                        if json.sender_id != client_id {
+                            Logger::warn(format_args!(
+                                "Mensagem rejeitada: sender_id nao corresponde a conexao {client_id}"
+                            ));
+                            continue;
+                        }
+                        if !sessions.clients.contains_key(&json.recipient_id) {
+                            Logger::warn(format_args!(
+                                "Mensagem de {client_id} rejeitada: destinatario inexistente"
+                            ));
+                            continue;
+                        }
+                        let Some(source) = sessions.clients.get_mut(&client_id) else {
+                            Logger::warn(format_args!(
+                                "Mensagem recebida de uma sessao inexistente: {client_id}"
+                            ));
+                            continue;
+                        };
+                        if let Err(reason) =
+                            aceitar_seq_no(&mut source.seq_recv, &json.recipient_id, json.seq_no)
+                        {
+                            Logger::warn(format_args!(
+                                "Mensagem de {client_id} rejeitada por seq_no invalido: {reason}"
+                            ));
+                            continue;
+                        }
+
                         if let Some(dst) = sessions.clients.get_mut(&json.recipient_id) {
                             match json.to_frame() {
                                 Ok(msg_bytes) => {
@@ -169,6 +204,7 @@ impl Dispatcher {
 
         Logger::info(format_args!("Sessao removida: {client_id}"));
         for (recipient_id, session) in sessions.clients.iter_mut() {
+            session.seq_recv.remove(client_id);
             let frame = match Self::user_exit_frame(recipient_id, client_id) {
                 Ok(frame) => frame,
                 Err(error) => {
@@ -186,6 +222,7 @@ impl Dispatcher {
         let control_content = ControlContent {
             info: "user_exit".to_string(),
             data: vec![disconnected_id.to_string()],
+            auth: None,
         };
         let message = Data {
             sender_id: "servidor".to_string(),
@@ -237,4 +274,13 @@ impl Data {
 struct ControlContent {
     info: String,
     data: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auth: Option<AuthData>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct AuthData {
+    id_token: String,
+    email: String,
+    google_sub: String,
 }

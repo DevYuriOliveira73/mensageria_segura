@@ -7,6 +7,7 @@ Trabalho de Segurança
 - `client/communication/`: conexão segura, handshake, framing TCP e envelopes.
 - `client/application/`: processamento de mensagens/comandos e utilitários de conexão/terminal.
 - `client/index.ts`: função `main`, que coordena a inicialização e o ciclo de vida do cliente.
+- [Fluxo da aplicação, diagrama de sequência e OAuth](docs/fluxo-cliente-oauth.md).
 
 ## Organização do Servidor
 

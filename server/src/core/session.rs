@@ -18,9 +18,8 @@ pub struct Session { // Somente usuarios autenticados
     pub writer: WriteHalf<TlsStream<TcpStream>>,
     pub public_key: Vec<u8>,
     pub google_sub: String,
-    pub email: Option<String>,
-    pub seq_recv: i64, // inicia em -1
-    pub seq_send: i64, // Inicia em 0
+    pub email: String,
+    pub seq_recv: HashMap<String, u64>,
 }
 
 
@@ -35,8 +34,7 @@ impl ClientRegistry {
             public_key,
             google_sub: oauth_user.subject,
             email: oauth_user.email,
-            seq_recv: -1,
-            seq_send: 0
+            seq_recv: HashMap::new(),
         };
 
         self.clients.insert(oauth_user.connection_id, session);

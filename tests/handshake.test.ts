@@ -26,7 +26,12 @@ test('OAuth aceita apenas URL Google Authorization Code com PKCE S256', () => {
   assert.throws(() => validarUrlOAuth(noPkce.toString()), /URL OAuth/);
 });
 
-test('OAuth aceita confirmação real do servidor e retorna o ID da conexão', () => {
+test('OAuth aceita confirmação com os dados de autenticação e retorna a sessão', () => {
+  const auth = {
+    id_token: 'signed-id-token',
+    email: 'user@example.com',
+    google_sub: 'google-subject',
+  };
   const frame = Buffer.from(JSON.stringify({
     sender_id: 'servidor',
     recipient_id: clientId,
@@ -35,10 +40,23 @@ test('OAuth aceita confirmação real do servidor e retorna o ID da conexão', (
     ciphertext: JSON.stringify({
       info: 'connection_success',
       data: [clientId],
+      auth,
     }),
     control: true,
   }));
-  assert.equal(validarConfirmacaoOAuth(frame), clientId);
+  assert.deepEqual(validarConfirmacaoOAuth(frame), { clientId, auth });
+
+  const missingAuth = JSON.parse(frame.toString('utf8')) as {
+    ciphertext: string;
+    [key: string]: unknown;
+  };
+  const controlWithoutAuth = JSON.parse(missingAuth.ciphertext) as Record<string, unknown>;
+  delete controlWithoutAuth.auth;
+  missingAuth.ciphertext = JSON.stringify(controlWithoutAuth);
+  assert.throws(
+    () => validarConfirmacaoOAuth(Buffer.from(JSON.stringify(missingAuth))),
+    /autenticação OAuth/,
+  );
 
   const inconsistent = JSON.parse(frame.toString('utf8')) as Record<string, unknown>;
   inconsistent.recipient_id = 'A'.repeat(43);

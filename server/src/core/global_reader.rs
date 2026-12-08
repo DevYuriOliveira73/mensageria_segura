@@ -3,7 +3,7 @@ use tokio_rustls::server::TlsStream;
 use crate::logger::Logger;
 
 pub enum ReaderEvent {
-    Message(Vec<u8>),
+    Message { client_id: String, payload: Vec<u8> },
     Disconnected(String),
 }
 
@@ -52,7 +52,10 @@ impl GlobalReader {
                             let payload: Vec<u8> = pending[4..4 + tcp_frame_len].to_vec();
                             pending.drain(..4 + tcp_frame_len);
 
-                            if sender.send(ReaderEvent::Message(payload)).await.is_err() {
+                            if sender.send(ReaderEvent::Message {
+                                client_id: client_id.clone(),
+                                payload,
+                            }).await.is_err() {
                                 Logger::error("O canal de mensagens foi encerrado");
                                 return;
                             }

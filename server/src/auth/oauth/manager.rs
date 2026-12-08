@@ -172,12 +172,21 @@ impl OAuthManager {
         )
         .map_err(|error| AppError::OAuth(error.to_string()))?;
 
+        let email = claims.email()
+            .map(|email| email.to_string())
+            .ok_or_else(|| AppError::OAuth("Google nao retornou um email".to_string()))?;
+        let email_verified = claims.email_verified().unwrap_or(false);
+        if !email_verified {
+            return Err(AppError::OAuth("Email Google nao verificado".to_string()));
+        }
+
         let user: AuthenticatedUser = AuthenticatedUser {
             connection_id: stored_state.connection_id,
             subject: claims.subject().as_str().to_string(),
-            email: claims.email().map(|email| email.to_string()),
-            email_verified: claims.email_verified().unwrap_or(false),
-            name: claims.name().and_then(|name| name.get(None)).map(|name| name.to_string())
+            email,
+            email_verified,
+            name: claims.name().and_then(|name| name.get(None)).map(|name| name.to_string()),
+            id_token: id_token.to_string(),
         };
 
         Ok(user)
