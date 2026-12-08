@@ -9,7 +9,7 @@ export interface MensagemEnvelope {
 
 export interface ControleEnvelope {
   kind: 'control';
-  senderId: 'server';
+  senderId: 'servidor';
   recipientId: string;
   seqNo: number;
   nonce: Buffer;

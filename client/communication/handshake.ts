@@ -1,199 +1,113 @@
-import {
-  constants,
-  randomUUID,
-  timingSafeEqual,
-  verify,
-  X509Certificate,
-  type KeyObject,
-} from 'node:crypto';
-import type { Socket } from 'node:net';
+import { isUtf8 } from 'node:buffer';
 import { ErroHandshake } from '../helpers/erroHandshake.js';
-
-import { derivarChavesCanal, gerarParX25519, segredoCompartilhado, type ParX25519 } from '../cryptography/keys.js';
+import { gerarParX25519, type ParX25519 } from '../cryptography/keys.js';
 import { escreverTcp, LeitorTcp } from './framing.js';
+import type { TLSSocket } from 'node:tls';
 
-const TAMANHO_PUBLICA_X25519 = 32;
-const TAMANHO_SALT = 16;
-const LIMITE_JSON_HANDSHAKE = 16 * 1024;
+const LIMITE_URL_OAUTH = 16 * 1024;
+const LIMITE_ID_CONEXAO = 128;
 
 export interface SessaoHandshake {
   clientId: string;
   keyPair: ParX25519;
-  channelKeys: {
-    c2s: Buffer;
-    s2c: Buffer;
-  };
 }
 
-//Envia a primeira mensagem (to serv)
 export async function executarHandshake(
-  socket: Socket,
+  socket: TLSSocket,
   leitor: LeitorTcp,
-  certificadoPinado: Buffer,
+  aoReceberUrl: (url: string) => void,
 ): Promise<SessaoHandshake> {
-  const clientId = randomUUID();
+  const urlBytes = await leitor.lerLinha(LIMITE_URL_OAUTH);
+  if (urlBytes === null) {
+    throw new ErroHandshake('Servidor encerrou antes de enviar a URL OAuth');
+  }
+  if (!isUtf8(urlBytes)) {
+    throw new ErroHandshake('URL OAuth recebida não é UTF-8 válido');
+  }
+
+  const authorizationUrl = validarUrlOAuth(urlBytes.toString('utf8'));
+  aoReceberUrl(authorizationUrl);
+
+  const payload = await leitor.lerFrame();
+  if (payload === null) {
+    throw new ErroHandshake('Servidor encerrou antes da confirmação OAuth');
+  }
+  const clientId = validarConfirmacaoOAuth(payload);
   const keyPair = gerarParX25519();
-  const registro = JSON.stringify({
-    client_id: clientId,
-    pkey: keyPair.publicKey.toString('base64'),
-  });
+  await escreverTcp(socket, keyPair.publicKey);
 
-  await escreverTcp(socket, Buffer.from(registro, 'utf8'));
-  const resposta = await lerObjetoJson(leitor);
-  const { serverPublicKey, salt } = validarRespostaHandshake(
-    resposta,
-    clientId,
-    keyPair.publicKey,
-    certificadoPinado,
-  );
-  const sharedSecret = segredoCompartilhado(keyPair.privateKey, serverPublicKey);
-
-  return {
-    clientId,
-    keyPair,
-    channelKeys: derivarChavesCanal(sharedSecret, salt),
-  };
+  return { clientId, keyPair };
 }
 
-export function validarRespostaHandshake(
-  value: unknown,
-  clientId: string,
-  clientPublicKey: Buffer,
-  certificadoPinado: Buffer,
-): { serverPublicKey: Buffer; salt: Buffer } {
-  if (!isRecord(value)) {
-    throw new ErroHandshake('Resposta do servidor deve ser um objeto JSON');
-  }
-
-  const serverPublicKey = decodificarBase64(value.pk_S, 'pk_S');
-  const certificateBytes = decodificarBase64(value.server_crt, 'server_crt');
-  const signature = decodificarBase64(value.signature, 'signature');
-  const salt = decodificarBase64(value.salt_srv, 'salt_srv');
-
-  if (serverPublicKey.length !== TAMANHO_PUBLICA_X25519) {
-    throw new ErroHandshake('pk_S deve ter exatamente 32 bytes');
-  }
-  if (salt.length !== TAMANHO_SALT) {
-    throw new ErroHandshake('salt_srv deve ter exatamente 16 bytes');
-  }
-  if (certificateBytes.length !== certificadoPinado.length ||
-      !timingSafeEqual(certificateBytes, certificadoPinado)) {
-    throw new ErroHandshake('Certificado recebido não corresponde ao certificado pinado');
-  }
-
-  let certificate: X509Certificate;
+export function validarUrlOAuth(value: string): string {
+  let url: URL;
   try {
-    certificate = new X509Certificate(certificateBytes);
-  } catch (error) {
-    throw new ErroHandshake(`Certificado do servidor inválido: ${mensagemErro(error)}`);
-  }
-  const publicKey: KeyObject = certificate.publicKey;
-  if (publicKey.asymmetricKeyType !== 'rsa') {
-    throw new ErroHandshake('O certificado pinado não contém uma chave RSA');
-  }
-  const modulusLength = publicKey.asymmetricKeyDetails?.modulusLength;
-  if (modulusLength !== undefined && modulusLength < 2048) {
-    throw new ErroHandshake('A chave RSA do servidor deve ter pelo menos 2048 bits');
+    url = new URL(value);
+  } catch {
+    throw new ErroHandshake('Servidor enviou uma URL OAuth inválida');
   }
 
-  const signedMaterial = Buffer.concat([
-    serverPublicKey,
-    clientPublicKey,
-    Buffer.from(clientId, 'utf8'),
-    salt,
-  ]);
-  const signatureIsValid = verify(
-    'sha256',
-    signedMaterial,
-    {
-      key: publicKey,
-      padding: constants.RSA_PKCS1_PSS_PADDING,
-      saltLength: constants.RSA_PSS_SALTLEN_DIGEST,
-    },
-    signature,
-  );
-  if (!signatureIsValid) {
-    throw new ErroHandshake('Assinatura RSA-PSS do handshake inválida');
-  }
-
-  return { serverPublicKey, salt };
-}
-
-async function lerObjetoJson(leitor: LeitorTcp): Promise<unknown> {
-  const bytes: Buffer[] = [];
-  const delimitadores: number[] = [];
-  let bytesLidos = 0;
-  let iniciou = false;
-  let dentroString = false;
-  let escape = false;
-
-  while (bytesLidos < LIMITE_JSON_HANDSHAKE) {
-    const byteBuffer = await leitor.lerExatamente(1);
-    if (byteBuffer === null) {
-      throw new ErroHandshake('Servidor encerrou a conexão durante o handshake');
-    }
-    const byte = byteBuffer[0];
-    bytesLidos += 1;
-
-    if (!iniciou) {
-      if (byte === 0x20 || byte === 0x0a || byte === 0x0d || byte === 0x09) continue;
-      if (byte !== 0x7b) {
-        throw new ErroHandshake('Resposta do handshake não começa com um objeto JSON');
-      }
-      iniciou = true;
-      delimitadores.push(byte);
-      bytes.push(byteBuffer);
-      continue;
-    }
-
-    bytes.push(byteBuffer);
-    if (dentroString) {
-      if (escape) {
-        escape = false;
-      } else if (byte === 0x5c) {
-        escape = true;
-      } else if (byte === 0x22) {
-        dentroString = false;
-      }
-      continue;
-    }
-
-    if (byte === 0x22) {
-      dentroString = true;
-    } else if (byte === 0x7b || byte === 0x5b) {
-      delimitadores.push(byte);
-    } else if (byte === 0x7d || byte === 0x5d) {
-      const abertura = delimitadores.pop();
-      if ((byte === 0x7d && abertura !== 0x7b) || (byte === 0x5d && abertura !== 0x5b)) {
-        throw new ErroHandshake('Delimitadores inválidos na resposta JSON do handshake');
-      }
-      if (delimitadores.length === 0) {
-        try {
-          return JSON.parse(Buffer.concat(bytes).toString('utf8')) as unknown;
-        } catch (error) {
-          throw new ErroHandshake(`JSON de handshake inválido: ${mensagemErro(error)}`);
-        }
-      }
-    }
-  }
-
-  throw new ErroHandshake('Resposta JSON do handshake excede o limite permitido');
-}
-
-function decodificarBase64(value: unknown, field: string): Buffer {
   if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    value.length % 4 !== 0 ||
-    !/^(?:[\da-z+/]{4})*(?:[\da-z+/]{2}==|[\da-z+/]{3}=)?$/i.test(value)
+    url.protocol !== 'https:' ||
+    url.hostname !== 'accounts.google.com' ||
+    url.searchParams.get('response_type') !== 'code' ||
+    !url.searchParams.has('state') ||
+    !url.searchParams.has('nonce') ||
+    !url.searchParams.has('code_challenge') ||
+    url.searchParams.get('code_challenge_method') !== 'S256'
   ) {
-    throw new ErroHandshake(`${field} não está em Base64 válido`);
+    throw new ErroHandshake('URL OAuth não corresponde ao fluxo Google Authorization Code + PKCE');
   }
-  const decoded = Buffer.from(value, 'base64');
-  if (decoded.toString('base64') !== value) {
-    throw new ErroHandshake(`${field} não está em Base64 canônico`);
+
+  return url.toString();
+}
+
+export function validarConfirmacaoOAuth(payload: Buffer): string {
+  let envelope: unknown;
+  try {
+    envelope = JSON.parse(payload.toString('utf8')) as unknown;
+  } catch (error) {
+    throw new ErroHandshake(`JSON de confirmação OAuth inválido: ${mensagemErro(error)}`);
   }
-  return decoded;
+  if (!isRecord(envelope)) {
+    throw new ErroHandshake('Confirmação OAuth deve ser um objeto JSON');
+  }
+  if (envelope.sender_id !== 'servidor' || envelope.control !== true) {
+    throw new ErroHandshake('Resposta não é a mensagem de controle do servidor');
+  }
+  if (
+    typeof envelope.recipient_id !== 'string' ||
+    typeof envelope.ciphertext !== 'string'
+  ) {
+    throw new ErroHandshake('Envelope de confirmação OAuth inválido');
+  }
+
+  let control: unknown;
+  try {
+    control = JSON.parse(envelope.ciphertext) as unknown;
+  } catch (error) {
+    throw new ErroHandshake(`Conteúdo da confirmação OAuth inválido: ${mensagemErro(error)}`);
+  }
+  if (
+    !isRecord(control) ||
+    control.info !== 'connection_success' ||
+    !Array.isArray(control.data) ||
+    control.data.length !== 1 ||
+    typeof control.data[0] !== 'string'
+  ) {
+    throw new ErroHandshake('Servidor não confirmou connection_success');
+  }
+
+  const clientId = control.data[0];
+  if (
+    clientId.length > LIMITE_ID_CONEXAO ||
+    !/^[A-Za-z0-9_-]{43}$/.test(clientId) ||
+    envelope.recipient_id !== clientId
+  ) {
+    throw new ErroHandshake('ID da conexão OAuth inválido ou inconsistente');
+  }
+
+  return clientId;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

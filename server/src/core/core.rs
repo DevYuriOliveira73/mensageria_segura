@@ -221,7 +221,8 @@ impl Server {
             }
         };
 
-        if let Err(error) = writer.write_all(url.as_bytes()).await {
+        let url_line: String = format!("{url}\n");
+        if let Err(error) = writer.write_all(url_line.as_bytes()).await {
             pending_auth.lock().await.remove(&connection_id);
             return Err(AppError::Io(error));
         }

@@ -7,7 +7,7 @@ import {
   criarEnvelopeMensagem,
   decodificarChavePublica,
   serializarEnvelope,
-  uuidEmBytes,
+  idClienteEmBytes,
 } from '../communication/envelope.js';
 import type { ControleEnvelope, MensagemEnvelope } from '../communication/types.js';
 import {
@@ -39,7 +39,7 @@ export async function receberMensagens(
       }
 
       const envelope = analisarEnvelope(json);
-      if (envelope.recipientId.toLowerCase() !== clientId.toLowerCase()) {
+      if (envelope.recipientId !== clientId) {
         throw new Error('Envelope recebido tem destinatário diferente deste cliente');
       }
 
@@ -74,14 +74,14 @@ function tratarControle(
   peers: Map<string, Peer>,
 ): void {
   if (envelope.info === 'user_exit') {
-    const departedId = envelope.data[0].toLowerCase();
+    const departedId = envelope.data[0];
     peers.delete(departedId);
     console.log(`\n${departedId} desconectou.`);
     return;
   }
 
-  const peerId = envelope.data[0].toLowerCase();
-  if (peerId === clientId.toLowerCase()) {
+  const peerId = envelope.data[0];
+  if (peerId === clientId) {
     throw new Error('Servidor anunciou este cliente como um peer remoto');
   }
   const peerPublicKey = decodificarChavePublica(envelope.data[1]);
@@ -93,9 +93,9 @@ function tratarControle(
 
   const sharedSecret = segredoCompartilhado(privateKey, peerPublicKey);
   const pairKeys = derivarChavesPar(
-    uuidEmBytes(clientId),
+    idClienteEmBytes(clientId),
     publicKey,
-    uuidEmBytes(peerId),
+    idClienteEmBytes(peerId),
     peerPublicKey,
     sharedSecret,
   );
@@ -111,7 +111,7 @@ function tratarMensagem(
   clientId: string,
   peers: Map<string, Peer>,
 ): void {
-  const peerId = envelope.senderId.toLowerCase();
+  const peerId = envelope.senderId;
   const peer = peers.get(peerId);
   if (!peer) {
     throw new Error('Remetente ainda não está registrado como peer');
@@ -124,10 +124,10 @@ function tratarMensagem(
   if (!frame.nonce.equals(envelope.nonce)) {
     throw new Error('nonce do envelope não corresponde ao frame E2E');
   }
-  if (!frame.senderId.equals(uuidEmBytes(envelope.senderId))) {
+  if (!frame.senderId.equals(idClienteEmBytes(envelope.senderId))) {
     throw new Error('sender_id do envelope não corresponde ao frame E2E');
   }
-  if (!frame.recipientId.equals(uuidEmBytes(clientId))) {
+  if (!frame.recipientId.equals(idClienteEmBytes(clientId))) {
     throw new Error('recipient_id do frame E2E não corresponde ao cliente');
   }
 
@@ -160,7 +160,7 @@ export async function processarComando(
     throw new Error('Comando inválido. Use /msg <client_id> <mensagem>.');
   }
 
-  const recipientId = match[1].toLowerCase();
+  const recipientId = match[1];
   const peer = peers.get(recipientId);
   if (!peer) {
     throw new Error(`Peer ${recipientId} não está conectado`);
@@ -174,8 +174,8 @@ export async function processarComando(
   const frame = encryptMessage(
     peer.state,
     plaintext,
-    uuidEmBytes(clientId),
-    uuidEmBytes(recipientId),
+    idClienteEmBytes(clientId),
+    idClienteEmBytes(recipientId),
   );
   const encodedFrame = codificarFrameE2E(frame);
   const envelope = criarEnvelopeMensagem(

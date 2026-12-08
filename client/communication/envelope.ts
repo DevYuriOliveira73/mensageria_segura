@@ -1,4 +1,4 @@
-import { uuidParaBytes } from '../cryptography/keys.js';
+import { idClienteParaBytes } from '../cryptography/keys.js';
 import type {
   ControleEnvelope,
   EnvelopeServidor,
@@ -19,8 +19,8 @@ export function criarEnvelopeMensagem(
   nonce: Buffer,
   ciphertext: Buffer,
 ): MensagemEnvelope {
-  validarUuid(senderId, 'sender_id');
-  validarUuid(recipientId, 'recipient_id');
+  validarIdCliente(senderId, 'sender_id');
+  validarIdCliente(recipientId, 'recipient_id');
   if (seqNo < 0n || seqNo > 0xffff_ffff_ffff_ffffn) {
     throw new ErroEnvelope('seq_no deve ser unsigned de 64 bits');
   }
@@ -34,7 +34,7 @@ export function serializarEnvelope(envelope: MensagemEnvelope): string {
   return JSON.stringify({
     sender_id: envelope.senderId,
     recipient_id: envelope.recipientId,
-    seq_no: envelope.seqNo.toString(),
+    seq_no: numeroSeguro(envelope.seqNo),
     nonce: envelope.nonce.toString('base64'),
     ciphertext: envelope.ciphertext.toString('base64'),
   });
@@ -53,32 +53,32 @@ export function analisarEnvelope(json: string): EnvelopeServidor {
 
   const senderId = stringField(value, 'sender_id');
   const recipientId = stringField(value, 'recipient_id');
-  validarUuid(recipientId, 'recipient_id');
-  const nonce = decodificarBase64(stringField(value, 'nonce'), 'nonce');
-  if (nonce.length !== 12) {
-    throw new ErroEnvelope('nonce deve ter exatamente 12 bytes');
-  }
-
   if (value.control === true) {
-    if (senderId !== 'server') {
-      throw new ErroEnvelope('Mensagem de controle deve ter sender_id "server"');
+    if (senderId !== 'servidor') {
+      throw new ErroEnvelope('Mensagem de controle deve ter sender_id "servidor"');
     }
-    return analisarControle(value, recipientId, nonce);
+    validarIdCliente(recipientId, 'recipient_id');
+    return analisarControle(value, recipientId);
   }
 
   if (value.control !== undefined && value.control !== false) {
     throw new ErroEnvelope('Campo control deve ser booleano');
   }
 
-  validarUuid(senderId, 'sender_id');
+  validarIdCliente(senderId, 'sender_id');
+  validarIdCliente(recipientId, 'recipient_id');
   const seqNo = analisarSeqNo(value.seq_no);
+  const nonce = decodificarBase64(stringField(value, 'nonce'), 'nonce');
+  if (nonce.length !== 12) {
+    throw new ErroEnvelope('nonce deve ter exatamente 12 bytes');
+  }
   const ciphertext = decodificarBase64(stringField(value, 'ciphertext'), 'ciphertext');
   return { kind: 'message', senderId, recipientId, seqNo, nonce, ciphertext };
 }
 
-export function uuidEmBytes(clientId: string): Buffer {
+export function idClienteEmBytes(clientId: string): Buffer {
   try {
-    return uuidParaBytes(clientId);
+    return idClienteParaBytes(clientId);
   } catch (error) {
     throw new ErroEnvelope(mensagemErro(error));
   }
@@ -87,17 +87,24 @@ export function uuidEmBytes(clientId: string): Buffer {
 function analisarControle(
   value: Record<string, unknown>,
   recipientId: string,
-  nonce: Buffer,
 ): ControleEnvelope {
   const seqNo = value.seq_no;
   if (typeof seqNo !== 'number' || !Number.isSafeInteger(seqNo) || seqNo < 0) {
     throw new ErroEnvelope('seq_no de controle deve ser um inteiro seguro não negativo');
   }
-  if (!isRecord(value.ciphertext)) {
-    throw new ErroEnvelope('ciphertext de controle deve ser um objeto');
+  let content: unknown = value.ciphertext;
+  if (typeof content === 'string') {
+    try {
+      content = JSON.parse(content) as unknown;
+    } catch (error) {
+      throw new ErroEnvelope(`JSON de controle inválido: ${mensagemErro(error)}`);
+    }
   }
-  const info = value.ciphertext.info;
-  const rawData = value.ciphertext.data;
+  if (!isRecord(content)) {
+    throw new ErroEnvelope('ciphertext de controle deve conter um objeto JSON');
+  }
+  const info = content.info;
+  const rawData = content.data;
   if (info !== 'new_user' && info !== 'user_exit') {
     throw new ErroEnvelope('Tipo de controle desconhecido');
   }
@@ -109,18 +116,18 @@ function analisarControle(
     throw new ErroEnvelope(`Quantidade de campos inválida para ${info}`);
   }
   if (info === 'new_user') {
-    validarUuid(rawData[0], 'client_id de new_user');
+    validarIdCliente(rawData[0], 'client_id de new_user');
     decodificarChavePublica(rawData[1]);
   } else {
-    validarUuid(rawData[0], 'client_id de user_exit');
+    validarIdCliente(rawData[0], 'client_id de user_exit');
   }
 
   return {
     kind: 'control',
-    senderId: 'server',
+    senderId: 'servidor',
     recipientId,
     seqNo,
-    nonce,
+    nonce: Buffer.alloc(0),
     info,
     data: [...rawData],
   };
@@ -160,12 +167,19 @@ function decodificarBase64(value: string, field: string): Buffer {
   return decoded;
 }
 
-function validarUuid(value: string, field: string): void {
+function validarIdCliente(value: string, field: string): void {
   try {
-    uuidParaBytes(value);
+    idClienteParaBytes(value);
   } catch {
-    throw new ErroEnvelope(`${field} deve ser um UUID válido`);
+    throw new ErroEnvelope(`${field} deve ser UUID ou Base64URL SHA-256`);
   }
+}
+
+function numeroSeguro(value: bigint): number {
+  if (value > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new ErroEnvelope('seq_no excede o limite numérico aceito pelo servidor');
+  }
+  return Number(value);
 }
 
 function stringField(record: Record<string, unknown>, key: string): string {

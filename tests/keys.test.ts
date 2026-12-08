@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   derivarChavesPar,
   gerarParX25519,
+  idClienteParaBytes,
   saltDoPar,
   segredoCompartilhado,
   toRaw,
@@ -55,4 +56,14 @@ test('UUID textual é convertido para 16 bytes na ordem de rede', () => {
     idA,
   );
   assert.throws(() => uuidParaBytes('nao-e-uuid'), /UUID/);
+});
+
+test('IDs Base64URL de sessão do servidor geram representação E2E determinística', () => {
+  const serverId = Buffer.alloc(32, 9).toString('base64url');
+  const first = idClienteParaBytes(serverId);
+  const second = idClienteParaBytes(serverId);
+
+  assert.equal(first.length, 16);
+  assert.deepEqual(first, second);
+  assert.throws(() => idClienteParaBytes('invalid-id'));
 });

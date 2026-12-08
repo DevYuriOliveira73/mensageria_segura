@@ -50,6 +50,16 @@ export function uuidParaBytes(clientId: string): Buffer {
   return Buffer.from(clientId.replaceAll('-', ''), 'hex');
 }
 
+export function idClienteParaBytes(clientId: string): Buffer {
+  if (/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(clientId)) {
+    return uuidParaBytes(clientId);
+  }
+  if (!/^[A-Za-z0-9_-]{43}$/.test(clientId)) {
+    throw new Error('ID de cliente deve ser UUID ou Base64URL SHA-256');
+  }
+  return createHash('sha256').update(clientId, 'utf8').digest().subarray(0, TAMANHO_ID);
+}
+
 export function saltDoPar(
   localId: Buffer,
   localPublicKey: Buffer,

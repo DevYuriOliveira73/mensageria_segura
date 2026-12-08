@@ -212,3 +212,100 @@ temporárias e estão registradas em `DIVIDA_TECNICA.md`.
    salt E2E e de encapsulamento do frame E2E.
 2. Harmonizar os nomes dos campos e o material assinado entre o README, o PDF e
    o código do servidor.
+┌─────────────┐                         ┌───────────────┐
+│   Cliente   │                         │    Servidor   │
+│ Python      │                         │ de Mensagens  │
+└──────┬──────┘                         └───────┬───────┘
+       │                                        │
+       │ 1. socket.create_connection()          │
+       │──────────────── TCP ──────────────────>│
+       │                                        │
+       │ 2. TLS Handshake                       │
+       │<──────────── conexao TLS ─────────────>│
+       │                                        │
+       │                                        │ Gera transaction_id,
+       │                                        │ PKCE, state e nonce
+       │                                        │
+       │                                        │ Constrói URL do Google
+       │                                        │ em authorize_url()
+       │                                        │
+       │ 3. URL OAuth enviada via TLS           │
+       │<───────────────────────────────────────│
+       │                                        │
+       │ 4. cliente mostra/abriu a URL          │
+       ▼                                        │
+┌─────────────┐                                 │
+│  Navegador  │                                 │
+│   Google    │                                 │
+└──────┬──────┘                                 │
+       │                                        │
+       │ 5. usuário faz login                   │
+       │───────────────────────────────────────>│
+       │                                        │
+       │ 6. Google retorna code e state         │
+       │──────────────── HTTP :8000/callback ──>│
+       │                                        │
+       │                                        │ 7. valida state,
+       │                                        │ troca code por tokens,
+       │                                        │ valida ID Token
+       │                                        │
+       │ 8. tela de sucesso                      │
+       │<────────── página HTTP ─────────────────│
+       │                                        │
+       │                                        │ 9. libera conexão TLS
+       │ 10. connection_success via TLS          │
+       │<───────────────────────────────────────│
+       │                                        │
+       │ 11. envia chave pública X25519         │
+       │───────────────────────────────────────>│
+       │                                        │
+       │ 12. sessão registrada                   │
+       │<======== mensagens podem ser =========>│      ┌─────────────┐                         ┌───────────────┐
+      │   Cliente   │                         │    Servidor   │
+      │ Python      │                         │ de Mensagens  │
+      └──────┬──────┘                         └───────┬───────┘
+             │                                        │
+             │ 1. socket.create_connection()          │
+             │──────────────── TCP ──────────────────>│
+             │                                        │
+             │ 2. TLS Handshake                       │
+             │<──────────── conexao TLS ─────────────>│
+             │                                        │
+             │                                        │ Gera transaction_id,
+             │                                        │ PKCE, state e nonce
+             │                                        │
+             │                                        │ Constrói URL do Google
+             │                                        │ em authorize_url()
+             │                                        │
+             │ 3. URL OAuth enviada via TLS           │
+             │<───────────────────────────────────────│
+             │                                        │
+             │ 4. cliente mostra/abriu a URL          │
+             ▼                                        │
+      ┌─────────────┐                                 │
+      │  Navegador  │                                 │
+      │   Google    │                                 │
+      └──────┬──────┘                                 │
+             │                                        │
+             │ 5. usuário faz login                   │
+             │───────────────────────────────────────>│
+             │                                        │
+             │ 6. Google retorna code e state         │
+             │──────────────── HTTP :8000/callback ──>│
+             │                                        │
+             │                                        │ 7. valida state,
+             │                                        │ troca code por tokens,
+             │                                        │ valida ID Token
+             │                                        │
+             │ 8. tela de sucesso                      │
+             │<────────── página HTTP ─────────────────│
+             │                                        │
+             │                                        │ 9. libera conexão TLS
+             │ 10. connection_success via TLS          │
+             │<───────────────────────────────────────│
+             │                                        │
+             │ 11. envia chave pública X25519         │
+             │───────────────────────────────────────>│
+             │                                        │
+             │ 12. sessão registrada                   │
+             │<======== mensagens podem ser =========>│

@@ -117,6 +117,7 @@ O certificado deve corresponder ao hostname utilizado pelo cliente. Em ambiente 
 ### 3.2. OAuth 2.0 com OpenID Connect
 
 Após estabelecer a conexão TLS, o cliente recebe do servidor uma URL de autorização do Google.
+Na implementação atual, essa URL é enviada como uma linha UTF-8 terminada em newline. Depois da autenticação, as mensagens usam frames com prefixo de tamanho de 4 bytes.
 
 O processo utiliza:
 

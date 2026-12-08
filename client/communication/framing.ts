@@ -44,6 +44,36 @@ export class LeitorTcp {
     return bytes;
   }
 
+  async lerLinha(limite = 16 * 1024): Promise<Buffer | null> {
+    while (true) {
+      const newline = this.buffer.indexOf(0x0a);
+      if (newline >= 0) {
+        if (newline > limite) {
+          throw new ErroFrame('Linha recebida excede o limite permitido');
+        }
+        let line = Buffer.from(this.buffer.subarray(0, newline));
+        this.buffer = this.buffer.subarray(newline + 1);
+        if (line.at(-1) === 0x0d) line = line.subarray(0, line.length - 1);
+        return line;
+      }
+
+      if (this.buffer.length > limite) {
+        throw new ErroFrame('Linha recebida excede o limite permitido');
+      }
+      if (this.encerrado) {
+        if (this.buffer.length === 0) return null;
+        throw new ErroFrame('Conexão encerrada antes do delimitador de linha');
+      }
+
+      const resultado = await this.chunks.next();
+      if (resultado.done) {
+        this.encerrado = true;
+      } else {
+        this.buffer = Buffer.concat([this.buffer, resultado.value]);
+      }
+    }
+  }
+
   async lerFrame(): Promise<Buffer | null> {
     const prefixo = await this.lerExatamente(TAMANHO_PREFIXO);
     if (prefixo === null) return null;

@@ -1,59 +1,49 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { X509Certificate } from 'node:crypto';
 import test from 'node:test';
 
 import {
-  validarRespostaHandshake,
+  validarConfirmacaoOAuth,
+  validarUrlOAuth,
 } from '../client/communication/handshake.js';
 
-import {
-  ErroHandshake
-  } from '../client/helpers/erroHandshake.js';
+const authorizationUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+authorizationUrl.searchParams.set('response_type', 'code');
+authorizationUrl.searchParams.set('state', 'state-value');
+authorizationUrl.searchParams.set('nonce', 'nonce-value');
+authorizationUrl.searchParams.set('code_challenge', 'challenge-value');
+authorizationUrl.searchParams.set('code_challenge_method', 'S256');
 
-const clientId = '00000000-0000-4000-8000-000000000001';
-const clientPublicKey = Buffer.alloc(32, 2);
-const serverPublicKey = Buffer.alloc(32, 3);
-const salt = Buffer.alloc(16, 4);
-const pinnedCertificate = readFileSync(
-  new URL('../server/src/keys/certificado.crt', import.meta.url),
-);
+const clientId = Buffer.alloc(32, 7).toString('base64url');
 
-function response(
-  certificate: Buffer,
-  signature: Buffer,
-): Record<string, string> {
-  return {
-    pk_S: serverPublicKey.toString('base64'),
-    server_crt: certificate.toString('base64'),
-    signature: signature.toString('base64'),
-    salt_srv: salt.toString('base64'),
-  };
-}
-
-test('handshake recusa certificado que não corresponde ao pin', () => {
+test('OAuth aceita apenas URL Google Authorization Code com PKCE S256', () => {
+  assert.equal(validarUrlOAuth(authorizationUrl.toString()), authorizationUrl.toString());
   assert.throws(
-    () => validarRespostaHandshake(
-      response(Buffer.from('certificado diferente'), Buffer.alloc(256, 1)),
-      clientId,
-      clientPublicKey,
-      pinnedCertificate,
-    ),
-    ErroHandshake,
+    () => validarUrlOAuth(authorizationUrl.toString().replace('accounts.google.com', 'attacker.example')),
+    /URL OAuth/,
   );
+  const noPkce = new URL(authorizationUrl);
+  noPkce.searchParams.delete('code_challenge');
+  assert.throws(() => validarUrlOAuth(noPkce.toString()), /URL OAuth/);
 });
 
-test('handshake rejeita assinatura RSA-PSS inválida mesmo com certificado pinado', () => {
-  const certificate = new X509Certificate(pinnedCertificate);
-  const signatureLength = (certificate.publicKey.asymmetricKeyDetails?.modulusLength ?? 2048) / 8;
+test('OAuth aceita confirmação real do servidor e retorna o ID da conexão', () => {
+  const frame = Buffer.from(JSON.stringify({
+    sender_id: 'servidor',
+    recipient_id: clientId,
+    seq_no: 0,
+    nonce: '',
+    ciphertext: JSON.stringify({
+      info: 'connection_success',
+      data: [clientId],
+    }),
+    control: true,
+  }));
+  assert.equal(validarConfirmacaoOAuth(frame), clientId);
 
+  const inconsistent = JSON.parse(frame.toString('utf8')) as Record<string, unknown>;
+  inconsistent.recipient_id = 'A'.repeat(43);
   assert.throws(
-    () => validarRespostaHandshake(
-      response(pinnedCertificate, Buffer.alloc(signatureLength)),
-      clientId,
-      clientPublicKey,
-      pinnedCertificate,
-    ),
-    /Assinatura RSA-PSS/,
+    () => validarConfirmacaoOAuth(Buffer.from(JSON.stringify(inconsistent))),
+    /inconsistente/,
   );
 });
