@@ -2,18 +2,27 @@ use tokio::{io::{AsyncReadExt, ReadHalf}, net::TcpStream, sync::mpsc::Sender};
 use tokio_rustls::server::TlsStream;
 use crate::logger::Logger;
 
+pub enum ReaderEvent {
+    Message(Vec<u8>),
+    Disconnected(String),
+}
+
 #[derive(Clone)]
 pub struct GlobalReader {
-    sender: Sender<Vec<u8>>,
+    sender: Sender<ReaderEvent>,
 }
 
 impl GlobalReader {
-    pub fn new(sender: Sender<Vec<u8>>) -> Self {
+    pub fn new(sender: Sender<ReaderEvent>) -> Self {
         Self { sender }
     }
 
-    pub fn register(&self, mut reader: ReadHalf<TlsStream<TcpStream>>) -> () {
-        let sender: Sender<Vec<u8>> = self.sender.clone();
+    pub fn register(
+        &self,
+        mut reader: ReadHalf<TlsStream<TcpStream>>,
+        client_id: String,
+    ) -> () {
+        let sender: Sender<ReaderEvent> = self.sender.clone();
         tokio::spawn(async move {
             let mut pending: Vec<u8> = Vec::new();
             loop {
@@ -21,7 +30,7 @@ impl GlobalReader {
 
                 match reader.read(&mut buffer).await {
                     Ok(0) => {
-                        Logger::info("Usuario desconectado");
+                        Logger::info(format_args!("Conexao encerrada pelo cliente: {client_id}"));
                         break;
                     },
                     Ok(n) => {
@@ -43,7 +52,7 @@ impl GlobalReader {
                             let payload: Vec<u8> = pending[4..4 + tcp_frame_len].to_vec();
                             pending.drain(..4 + tcp_frame_len);
 
-                            if sender.send(payload).await.is_err() {
+                            if sender.send(ReaderEvent::Message(payload)).await.is_err() {
                                 Logger::error("O canal de mensagens foi encerrado");
                                 return;
                             }
@@ -54,6 +63,10 @@ impl GlobalReader {
                         break;
                     }
                 }
+            }
+
+            if sender.send(ReaderEvent::Disconnected(client_id)).await.is_err() {
+                Logger::error("Nao foi possivel notificar o dispatcher sobre a desconexao");
             }
         });
     }

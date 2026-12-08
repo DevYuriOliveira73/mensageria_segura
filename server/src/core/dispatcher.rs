@@ -1,20 +1,21 @@
 use serde::{Deserialize, Serialize};
 use tokio::{io::{AsyncWrite, AsyncWriteExt}, sync::mpsc::Receiver};
-use std::sync::{Arc};
+use std::sync::Arc;
 use tokio::sync::RwLock;
 use base64::{Engine, prelude::BASE64_STANDARD};
 
 use crate::core::session::ClientRegistry;
+use crate::core::global_reader::ReaderEvent;
 use crate::error::AppError;
 use crate::logger::Logger;
 
 pub struct Dispatcher {
-    receiver: Receiver<Vec<u8>>,
+    receiver: Receiver<ReaderEvent>,
     sessions: Arc<RwLock<ClientRegistry>>
 }
 
 impl Dispatcher {
-    pub fn new(receiver: Receiver<Vec<u8>>, sessions: Arc<RwLock<ClientRegistry>>) -> Self {
+    pub fn new(receiver: Receiver<ReaderEvent>, sessions: Arc<RwLock<ClientRegistry>>) -> Self {
         Self { receiver, sessions }
     }
 
@@ -133,27 +134,69 @@ impl Dispatcher {
     }
 
     pub async fn run(&mut self) -> () {
-        while let Some(data) = self.receiver.recv().await {
-            match self.parse_data(&data).await {
-                Ok(json) => {
-                    let mut sessions = self.sessions.write().await;
-                    if let Some(dst) = sessions.clients.get_mut(&json.recipient_id) {
-                        match json.to_frame() {
-                            Ok(msg_bytes) => {
-                                if let Err(error) = dst.writer.write_all(&msg_bytes).await {
-                                    Logger::error(format_args!("Erro ao encaminhar mensagem: {error}"));
+        while let Some(event) = self.receiver.recv().await {
+            match event {
+                ReaderEvent::Message(data) => match self.parse_data(&data).await {
+                    Ok(json) => {
+                        let mut sessions = self.sessions.write().await;
+                        if let Some(dst) = sessions.clients.get_mut(&json.recipient_id) {
+                            match json.to_frame() {
+                                Ok(msg_bytes) => {
+                                    if let Err(error) = dst.writer.write_all(&msg_bytes).await {
+                                        Logger::error(format_args!("Erro ao encaminhar mensagem: {error}"));
+                                    }
                                 }
+                                Err(error) => Logger::error(format_args!("Erro ao serializar mensagem: {error}"))
                             }
-                            Err(error) => Logger::error(format_args!("Erro ao serializar mensagem: {error}"))
                         }
-                    }   
+                    },
+                    Err(error) => {
+                        Logger::warn(format_args!("Mensagem recebida invalida; ignorando: {error}"));
+                    }
                 },
-                Err(error) => {
-                    Logger::warn(format_args!("Mensagem recebida invalida; ignorando: {error}"));
-                }
+                ReaderEvent::Disconnected(client_id) => {
+                    self.remove_disconnected_client(&client_id).await;
+                },
             }
-            
         }
+    }
+
+    async fn remove_disconnected_client(&self, client_id: &str) {
+        let mut sessions = self.sessions.write().await;
+        if sessions.clients.remove(client_id).is_none() {
+            return;
+        }
+
+        Logger::info(format_args!("Sessao removida: {client_id}"));
+        for (recipient_id, session) in sessions.clients.iter_mut() {
+            let frame = match Self::user_exit_frame(recipient_id, client_id) {
+                Ok(frame) => frame,
+                Err(error) => {
+                    Logger::error(format_args!("Erro ao montar user_exit para {recipient_id}: {error}"));
+                    continue;
+                }
+            };
+            if let Err(error) = session.writer.write_all(&frame).await {
+                Logger::error(format_args!("Erro ao notificar {recipient_id} sobre a desconexao: {error}"));
+            }
+        }
+    }
+
+    fn user_exit_frame(recipient_id: &str, disconnected_id: &str) -> Result<Vec<u8>, AppError> {
+        let control_content = ControlContent {
+            info: "user_exit".to_string(),
+            data: vec![disconnected_id.to_string()],
+        };
+        let message = Data {
+            sender_id: "servidor".to_string(),
+            recipient_id: recipient_id.to_string(),
+            seq_no: 0,
+            nonce: String::new(),
+            ciphertext: serde_json::to_string(&control_content)?,
+            control: Some(true),
+        };
+
+        message.to_frame()
     }
 }
 

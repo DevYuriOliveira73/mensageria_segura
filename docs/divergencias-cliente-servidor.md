@@ -9,6 +9,7 @@ Este registro descreve as diferenças encontradas ao alinhar `/client` com o com
 - Depois da confirmação, o cliente envia os 32 bytes crus da chave pública X25519, como espera `core.rs`.
 - Mensagens de aplicação são JSON UTF-8 em frames com prefixo de 4 bytes, sem cifrar o envelope inteiro. O TLS protege o transporte e a cifra AES-GCM continua aplicada ao conteúdo E2E entre clientes.
 - O cliente aceita IDs de sessão no formato Base64URL SHA-256 gerado pelo servidor, além de UUIDs usados pelo cliente legado.
+- Ao detectar EOF/erro de leitura, o servidor remove a sessão e envia `user_exit` aos demais clientes. O cliente envia o fechamento TLS e encerra sua leitura local ao executar `/quit`.
 
 ## Divergências que permanecem
 
@@ -32,7 +33,7 @@ O servidor configura TLS com o builder padrão do `rustls`, sem restringir expli
 
 O servidor fixa o redirect URI em `http://localhost:8000/callback` e o webserver escuta em `0.0.0.0:8000`. Quando o navegador está em outra máquina, `localhost` aponta para a máquina do cliente, não para o servidor, e o callback não chega ao processo OAuth. Além disso, o callback usa HTTP. Para suportar clientes remotos, o servidor precisa de um redirect URI publicamente acessível e HTTPS, configurado também no Google OAuth; isso normalmente requer domínio e proxy/certificado TLS para o callback.
 
-Para a execução local prevista atualmente, `localhost` aponta para a máquina correta e esse callback funciona. O cliente conecta por padrão em `127.0.0.1:9000`, mas valida TLS com o nome `mensageriat3.duckdns.org`, que corresponde ao certificado atual. Se o certificado local for trocado, configure `--tls-server-name` com o hostname presente nele e `--ca-file` caso a CA não seja confiável pelo sistema.
+Para a execução local prevista atualmente, `localhost` aponta para a máquina correta e esse callback funciona. O cliente conecta em `127.0.0.1:9000`, mas valida TLS com o nome fixo `mensageriat3.duckdns.org`, que corresponde ao certificado atual. Se o host, a porta ou o certificado mudarem, atualize as constantes no início de `client/index.ts`; o cliente não recebe esses valores por argumentos ou variáveis de ambiente.
 
 ### Erros ou cancelamento do OAuth
 

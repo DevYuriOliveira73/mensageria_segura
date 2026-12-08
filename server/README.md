@@ -395,7 +395,7 @@ Notifica o cliente sobre um erro no encaminhamento.
 }
 ```
 
-`connection_success` e `new_user` estão implementados. `user_exit` e `server_alert` permanecem requisitos futuros.
+`connection_success`, `new_user` e `user_exit` estão implementados. Quando o leitor TLS detecta EOF ou erro de leitura, o servidor remove a sessão do registro e envia `user_exit` aos demais clientes. `server_alert` permanece requisito futuro.
 
 ---
 

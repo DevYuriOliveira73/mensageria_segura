@@ -55,6 +55,27 @@ test('aceita controle new_user com ID e chave X25519 raw em Base64', () => {
   assert.equal(envelope.data[0], serverId);
 });
 
+test('aceita user_exit enviado pelo servidor e identifica a sessão encerrada', () => {
+  const disconnectedId = Buffer.alloc(32, 8).toString('base64url');
+  const control = {
+    sender_id: 'servidor',
+    recipient_id: idA,
+    seq_no: 0,
+    nonce: '',
+    control: true,
+    ciphertext: JSON.stringify({
+      info: 'user_exit',
+      data: [disconnectedId],
+    }),
+  };
+  const envelope = analisarEnvelope(JSON.stringify(control));
+
+  assert.equal(envelope.kind, 'control');
+  if (envelope.kind !== 'control') return;
+  assert.equal(envelope.info, 'user_exit');
+  assert.deepEqual(envelope.data, [disconnectedId]);
+});
+
 test('rejeita Base64, nonce, destino e estrutura de controle inválidos', () => {
   const valid = {
     sender_id: idA,

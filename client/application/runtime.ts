@@ -6,12 +6,10 @@ export async function conectar(
   host: string,
   port: number,
   tlsServerName: string,
-  ca?: Buffer,
 ): Promise<TLSSocket> {
   const socket = connectTls({
     host,
     port,
-    ...(ca ? { ca } : {}),
     rejectUnauthorized: true,
     minVersion: 'TLSv1.3',
     ...(isIP(tlsServerName) === 0 ? { servername: tlsServerName } : {}),

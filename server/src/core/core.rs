@@ -16,7 +16,7 @@ use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use crate::auth::oauth::manager::OAuthManager;
 use crate::auth::oauth::structures::AuthenticatedUser;
 use crate::core::dispatcher::{Dispatcher};
-use crate::core::global_reader::GlobalReader;
+use crate::core::global_reader::{GlobalReader, ReaderEvent};
 use crate::core::session::{ClientRegistry};
 use crate::error::AppError;
 use crate::logger::Logger;
@@ -49,8 +49,7 @@ pub struct Server {
 
 impl Server {
     pub fn new(oauth_manager: Arc<OAuthManager>, oauth_receiver: tokio::sync::mpsc::Receiver<AuthenticatedUser>) -> Self {
-        // Canal dos bytes recebidos
-        let (sender, receiver) = tokio::sync::mpsc::channel::<Vec<u8>>(100);
+        let (sender, receiver) = tokio::sync::mpsc::channel::<ReaderEvent>(100);
 
         let sessions: Arc<RwLock<ClientRegistry>> = Arc::new(RwLock::new(ClientRegistry::new()));
         let global_reader: GlobalReader = GlobalReader::new(sender);
@@ -258,7 +257,7 @@ impl Server {
         Dispatcher::broadcast_new_user(&sessions, &connection_id, &public_key).await;
         Logger::info(format_args!("Notificacao new_user enviada: {connection_id}"));
 
-        global_reader.register(reader);
+        global_reader.register(reader, connection_id);
         Ok(())
     }
 
